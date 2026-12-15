@@ -1,65 +1,84 @@
-# TaskFlow — Background Job API
+# TaskFlow — Background Job Processing API
 
-A learning project for understanding API design, job queues, background workers,
-status tracking, and eventually persistence and deployment.
+TaskFlow is a portfolio project demonstrating an authenticated REST API that accepts background jobs, persists their state in PostgreSQL, and dispatches execution to independent workers through Redis and RQ.
 
-## Requirements
+## Architecture
 
-- Python 3.11 or newer recommended
-- VS Code or another editor
+- **FastAPI** exposes the REST API and validates request/response data.
+- **PostgreSQL** stores users, jobs, status, results, timestamps and errors.
+- **SQLAlchemy** maps Python objects to relational database rows.
+- **Alembic** manages versioned database schema migrations.
+- **Redis + RQ** provide a queue and independent worker process.
+- **JWT** authenticates API requests; Argon2 hashes passwords.
+- **Docker Compose** runs API, worker, PostgreSQL and Redis.
+- **Pytest** tests core logic and API behaviour; GitHub Actions runs tests on pushes and pull requests.
 
-## Setup (Windows PowerShell)
+## Run locally with Docker
+
+1. Install Docker Desktop.
+2. Copy `.env.example` to `.env`.
+3. Replace `SECRET_KEY` with a long random value.
+4. Run `docker compose up --build`.
+
+API docs: http://localhost:8000/docs  
+Health check: http://localhost:8000/health
+
+The API container runs `alembic upgrade head` before starting.
+
+## Run tests locally
+
+Create and activate a virtual environment, then:
 
 ```powershell
-py -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-pip install -r requirements.txt
-uvicorn app:app --reload
+python -m pip install -r requirements.txt
+pytest -q
 ```
 
-If PowerShell blocks activation, you can run the environment's Python directly:
+Tests use an isolated in-memory SQLite database and stub the queue; they do not require Docker, PostgreSQL or Redis.
 
-```powershell
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m uvicorn app:app --reload
-```
+## API workflow
 
-## Try it
+### Register
 
-Open the interactive API docs at http://127.0.0.1:8000/docs.
-
-1. Call `GET /health`.
-2. Call `POST /jobs` with this JSON:
+`POST /auth/register`
 
 ```json
-{
-  "task_type": "uppercase",
-  "input_text": "hello from taskflow"
-}
+{"email":"you@example.com","password":"use-a-strong-password"}
 ```
 
-3. Copy the returned `id`.
-4. Call `GET /jobs/{job_id}` with that ID. The job should move from `queued`
-   to `running` and then `completed`. The demo task waits two seconds so this
-   transition is easier to observe.
-5. Try the `count` task type:
+### Obtain a token
+
+`POST /auth/token` uses OAuth2 form fields (`username` is the email, plus `password`). Copy `access_token`.
+
+### Authorize Swagger
+
+Click **Authorize** and enter the email and password.
+
+### Submit a job
+
+`POST /jobs`
 
 ```json
-{
-  "task_type": "count",
-  "input_text": "learning backend one step at a time"
-}
+{"task_type":"uppercase","input_text":"hello taskflow"}
 ```
 
-## Current limitations
+Supported task types: `uppercase`, `count`.
 
-This is an educational first version, not production-ready infrastructure:
+### Track jobs
 
-- Jobs and results live only in process memory and disappear when the app restarts.
-- One worker processes jobs sequentially.
-- The queue is not shared across multiple application processes.
-- There is no authentication, durable retry policy, or rate limiting yet.
+- `GET /jobs` — list the authenticated user's jobs.
+- `GET /jobs/{job_id}` — retrieve one of the authenticated user's jobs.
 
-Planned upgrades: automated tests, persistent storage, retry handling, Redis-backed queue,
-separate worker process, Docker Compose, and deployment.
+A job moves through `queued`, `running`, then `completed` or `failed`. RQ retries failed executions up to three times with configured intervals.
+
+## Important design notes and limitations
+
+- This is an educational portfolio implementation, not a hardened production service.
+- The demo tasks are intentionally small and deterministic.
+- RQ retry behaviour is best-effort; production systems should add dead-letter handling, idempotency keys, alerting and operational dashboards.
+- Add rate limiting, email verification, password reset, token revocation/refresh, secrets management and stricter CORS policy before exposing it to untrusted public traffic.
+- `/health` reports dependency availability but does not replace full observability.
+
+## Interview walkthrough
+
+Explain the request lifecycle: client -> FastAPI validation/auth -> PostgreSQL job record -> Redis/RQ queue -> worker -> task execution -> PostgreSQL result/status -> client polling. Discuss why work is separated from the request-response cycle, how retries work, why job ownership is enforced, and what happens when Redis or a worker is unavailable.

@@ -1,36 +1,27 @@
-import asyncio
-from contextlib import asynccontextmanager
-
 from fastapi import FastAPI
+from sqlalchemy import text
+from redis.exceptions import RedisError
+from taskflow.database import engine
+from taskflow.queue import get_redis
+from taskflow.routers import auth, jobs
 
-from taskflow.routes import router
-from taskflow.storage import JobStorage
-from taskflow.worker import worker
+app = FastAPI(title="TaskFlow API", version="1.0.0", description="Authenticated background job processing API.")
 
-
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    app.state.storage = JobStorage()
-
-    worker_task = asyncio.create_task(
-        worker(app.state.storage)
-    )
-
-    yield
-
-    worker_task.cancel()
-
+@app.get("/health", tags=["operations"])
+def health():
+    checks = {"database": False, "redis": False}
     try:
-        await worker_task
-    except asyncio.CancelledError:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+        checks["database"] = True
+    except Exception:
         pass
+    try:
+        checks["redis"] = bool(get_redis().ping())
+    except RedisError:
+        pass
+    healthy = all(checks.values())
+    return {"status": "ok" if healthy else "degraded", "checks": checks}
 
-
-app = FastAPI(
-    title="TaskFlow API",
-    description="A background job processing system.",
-    version="0.2.0",
-    lifespan=lifespan,
-)
-
-app.include_router(router)
+app.include_router(auth.router)
+app.include_router(jobs.router)

@@ -1,84 +1,73 @@
-# TaskFlow — Background Job Processing API
+# TaskFlow
 
-TaskFlow is a portfolio project demonstrating an authenticated REST API that accepts background jobs, persists their state in PostgreSQL, and dispatches execution to independent workers through Redis and RQ.
+TaskFlow is a learning and portfolio project: an authenticated FastAPI service that stores background jobs in PostgreSQL and dispatches them to an RQ worker through Redis.
 
-## Architecture
+## Architecture and flow
 
-- **FastAPI** exposes the REST API and validates request/response data.
-- **PostgreSQL** stores users, jobs, status, results, timestamps and errors.
-- **SQLAlchemy** maps Python objects to relational database rows.
-- **Alembic** manages versioned database schema migrations.
-- **Redis + RQ** provide a queue and independent worker process.
-- **JWT** authenticates API requests; Argon2 hashes passwords.
-- **Docker Compose** runs API, worker, PostgreSQL and Redis.
-- **Pytest** tests core logic and API behaviour; GitHub Actions runs tests on pushes and pull requests.
+The API validates a request, checks its JWT, writes a queued job row, then enqueues `taskflow.tasks.process_job`. The worker loads the row, marks it running, executes a supported task, and stores its result or failure status. Clients poll job endpoints to see updates. SQLAlchemy handles persistence and Alembic manages schema changes.
 
-## Run locally with Docker
+Stack: Python 3.12, FastAPI, PostgreSQL, SQLAlchemy, Alembic, Redis, RQ, JWT, Argon2, Docker Compose, Pytest, GitHub Actions.
 
-1. Install Docker Desktop.
-2. Copy `.env.example` to `.env`.
-3. Replace `SECRET_KEY` with a long random value.
-4. Run `docker compose up --build`.
+## Features
 
-API docs: http://localhost:8000/docs  
-Health check: http://localhost:8000/health
+- Registration and bearer token authentication.
+- User scoped job listing and retrieval.
+- `uppercase` and `count` jobs, processed asynchronously.
+- Queue retries (three retries with 10, 30, and 60 second intervals).
+- `/health` checks database and Redis connectivity.
 
-The API container runs `alembic upgrade head` before starting.
+## Project structure
 
-## Run tests locally
+`taskflow/routers/` contains API routes; `taskflow/tasks.py` is the worker entry point; `taskflow/db_models.py` and `database.py` define persistence; `migrations/` contains Alembic revisions; `tests/` covers services and API behavior; `.github/workflows/ci.yml` runs tests.
 
-Create and activate a virtual environment, then:
+## Local setup
+
+Use Python 3.12. Create a virtual environment, install requirements, and configure a reachable PostgreSQL and Redis instance. Copy `.env.example` to `.env`, then set `DATABASE_URL`, `REDIS_URL`, and a unique random `SECRET_KEY`. `ENVIRONMENT=production` requires a secret of at least 32 characters.
 
 ```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
-pytest -q
+Copy-Item .env.example .env
+python -m alembic upgrade head
+uvicorn taskflow.main:app --reload
 ```
 
-Tests use an isolated in-memory SQLite database and stub the queue; they do not require Docker, PostgreSQL or Redis.
+In another terminal with the same environment, run `python -m taskflow.worker`. API docs are at `http://localhost:8000/docs`.
 
-## API workflow
+## Docker Compose
 
-### Register
-
-`POST /auth/register`
-
-```json
-{"email":"you@example.com","password":"use-a-strong-password"}
+```powershell
+Copy-Item .env.example .env
+docker compose up --build
 ```
 
-### Obtain a token
+Compose starts PostgreSQL, Redis, API, and worker. The API service runs `alembic upgrade head` before Uvicorn. Local Compose credentials are for development only. Stop with `docker compose down`; add `-v` only if you intend to remove the local database volume.
 
-`POST /auth/token` uses OAuth2 form fields (`username` is the email, plus `password`). Copy `access_token`.
+## Configuration
 
-### Authorize Swagger
+`.env.example` lists the supported variables. For local Compose, the default service hostnames `db` and `redis` work. When running API/worker directly on your host, use host reachable endpoints such as `localhost` instead. Never commit `.env` or real credentials. Production must supply a strong `SECRET_KEY`, hosted PostgreSQL URL using `postgresql+psycopg://...`, and Redis URL. Confirm your provider's TLS requirements and configure `rediss://` if required.
 
-Click **Authorize** and enter the email and password.
+## Database migrations
 
-### Submit a job
+Compose applies migrations on API startup. For a separately managed deployment, run `python -m alembic upgrade head` as a release step before starting API and worker processes. Do not run schema migrations independently from both services.
 
-`POST /jobs`
+## API usage
 
-```json
-{"task_type":"uppercase","input_text":"hello taskflow"}
-```
+- `POST /auth/register` accepts `{"email":"you@example.com","password":"at-least-eight"}`.
+- `POST /auth/token` accepts OAuth2 form fields `username` (email) and `password`; use returned `access_token` as a Bearer token. Swagger's Authorize button accepts the email/password form.
+- `POST /jobs` with `{"task_type":"uppercase","input_text":"hello"}` returns HTTP 202 and a job record. `count` is also supported.
+- `GET /jobs` lists the current user's jobs; `GET /jobs/{job_id}` retrieves an owned job. A job progresses through queued/running to completed/failed.
+- `GET /health` returns status and dependency checks. A degraded response indicates PostgreSQL or Redis is unreachable.
 
-Supported task types: `uppercase`, `count`.
+## Tests and CI
 
-### Track jobs
+Run `python -m pytest -q`. API tests use SQLite and a mocked queue; they do not exercise real PostgreSQL, Redis, or worker integration. GitHub Actions installs requirements and runs this command on pushes and pull requests to `main` using Python 3.12.
 
-- `GET /jobs` — list the authenticated user's jobs.
-- `GET /jobs/{job_id}` — retrieve one of the authenticated user's jobs.
+## Deployment
 
-A job moves through `queued`, `running`, then `completed` or `failed`. RQ retries failed executions up to three times with configured intervals.
+Build and deploy the Docker image to a hosted container service, provision PostgreSQL and Redis, configure the environment variables above, and run migrations once as a release command. Run one API process and at least one worker process using `python -m taskflow.worker`; expose the API port and use `/health` for platform health checks. Configure persistent managed services, TLS URLs, backups, and secret storage at the provider. No cloud deployment has been performed or verified for this repository; provider-specific networking, Redis compatibility, and migration command configuration remain to be validated.
 
-## Important design notes and limitations
+## Limitations
 
-- This is an educational portfolio implementation, not a hardened production service.
-- The demo tasks are intentionally small and deterministic.
-- RQ retry behaviour is best-effort; production systems should add dead-letter handling, idempotency keys, alerting and operational dashboards.
-- Add rate limiting, email verification, password reset, token revocation/refresh, secrets management and stricter CORS policy before exposing it to untrusted public traffic.
-- `/health` reports dependency availability but does not replace full observability.
-
-## Interview walkthrough
-
-Explain the request lifecycle: client -> FastAPI validation/auth -> PostgreSQL job record -> Redis/RQ queue -> worker -> task execution -> PostgreSQL result/status -> client polling. Discuss why work is separated from the request-response cycle, how retries work, why job ownership is enforced, and what happens when Redis or a worker is unavailable.
+This is not a hardened production service. It has no rate limiting, email verification, password reset, token revocation/refresh, idempotency keys, dead letter workflow, alerting, or operational dashboard. Retry state and failure handling should be monitored and tested against the deployed RQ/Redis version before relying on it for critical work. Health checks confirm dependency reachability, not worker capacity or end-to-end job processing.

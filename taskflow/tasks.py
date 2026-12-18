@@ -25,7 +25,7 @@ def process_job(job_id: str):
         except Exception as exc:
             rq_job = get_current_job()
             retries_left = getattr(rq_job, "retries_left", None) if rq_job else None
-            job.error = str(exc)
+            job.error = "Job execution failed. See worker logs for details."
             job.status = "queued" if retries_left else "failed"
             if not retries_left:
                 job.finished_at = datetime.now(timezone.utc)

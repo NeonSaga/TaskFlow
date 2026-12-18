@@ -1,3 +1,4 @@
+import logging
 from datetime import datetime, timezone
 from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -13,6 +14,7 @@ from taskflow.schemas import JobCreate, JobRead
 from taskflow.tasks import process_job
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
+logger = logging.getLogger(__name__)
 
 @router.post("", response_model=JobRead, status_code=status.HTTP_202_ACCEPTED)
 def submit_job(payload: JobCreate, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
@@ -23,6 +25,7 @@ def submit_job(payload: JobCreate, db: Session = Depends(get_db), user: User = D
     try:
         get_queue().enqueue(process_job, job.id, retry=Retry(max=3, interval=[10, 30, 60]), job_timeout=300)
     except RedisError:
+        logger.exception("Failed to enqueue job %s", job.id)
         job.status = "failed"
         job.error = "Queue unavailable; please retry later."
         job.finished_at = datetime.now(timezone.utc)
